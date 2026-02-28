@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Geolocation Nanopublications Map</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; overflow: hidden; }
+        #map { height: 100vh; width: 100%; }
+        .info-panel { position: absolute; top: 10px; right: 10px; background: white; padding: 15px 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.15); z-index: 1000; max-width: 320px; }
+        .info-panel h3 { margin: 0 0 12px 0; font-size: 18px; color: #2d3748; border-bottom: 2px solid #4299e1; padding-bottom: 8px; }
+        .info-panel p { margin: 8px 0; font-size: 14px; color: #4a5568; }
+        .file-input-container { margin-top: 12px; padding-top: 12px; border-top: 1px solid #e2e8f0; }
+        #csv-file-input { font-size: 12px; padding: 6px; border: 1px solid #cbd5e0; border-radius: 4px; width: 100%; }
+        .success-message { background: #c6f6d5; padding: 8px 12px; border-radius: 4px; font-size: 12px; color: #22543d; margin-top: 8px; }
+        .nanopub-popup { max-width: 500px; font-size: 13px; }
+        .nanopub-header { font-weight: 600; color: #2c5282; margin-bottom: 10px; font-size: 15px; line-height: 1.4; }
+        .nanopub-quotation { background: #f7fafc; padding: 10px 12px; margin: 10px 0; border-left: 3px solid #4299e1; font-style: italic; font-size: 12px; line-height: 1.5; }
+        .nanopub-quotation::before { content: '\201C'; font-size: 18px; color: #4299e1; margin-right: 4px; }
+        .nanopub-quotation::after { content: '\201D'; font-size: 18px; color: #4299e1; margin-left: 4px; }
+        .nanopub-comment { color: #4a5568; font-size: 12px; margin: 10px 0; line-height: 1.5; }
+        .creator-info { color: #718096; font-size: 11px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #e2e8f0; }
+        .creator-info a { color: #3182ce; text-decoration: none; }
+        .nanopub-links { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e2e8f0; font-size: 12px; display: flex; gap: 12px; }
+        .nanopub-links a { color: #3182ce; text-decoration: none; }
+        .navigation-buttons { margin-top: 12px; padding-top: 12px; border-top: 2px solid #e2e8f0; text-align: center; }
+        .nav-button { background: #4299e1; color: white; border: none; padding: 8px 20px; margin: 0 6px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; }
+        .nav-button:hover:not(:disabled) { background: #3182ce; }
+        .nav-button:disabled { background: #cbd5e0; cursor: not-allowed; opacity: 0.6; }
+        .counter { color: #718096; font-size: 12px; text-align: center; margin-top: 8px; font-weight: 500; }
+        .legend { position: absolute; bottom: 20px; right: 10px; background: white; padding: 12px 15px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.15); z-index: 1000; font-size: 12px; }
+        .legend-item { margin: 6px 0; display: flex; align-items: center; }
+        .legend-icon { width: 20px; height: 20px; margin-right: 8px; }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <div class="info-panel">
+        <h3>📍 Nanopublications Map</h3>
+        <p><strong>Locations:</strong> <span id="location-count">0</span></p>
+        <p><strong>Nanopubs:</strong> <span id="nanopub-count">0</span></p>
+        <div class="file-input-container">
+            <label style="display: block; font-size: 12px; margin-bottom: 6px;">Load CSV:</label>
+            <input type="file" id="csv-file-input" accept=".csv" />
+        </div>
+        <div id="status-message"></div>
+    </div>
+    <div class="legend">
+        <div style="font-weight: 600; margin-bottom: 8px;">Legend</div>
+        <div class="legend-item"><span class="legend-icon" style="background: #3182ce; border-radius: 50%;"></span>Single nanopub</div>
+        <div class="legend-item"><span class="legend-icon" style="background: #e53e3e; border-radius: 50%;"></span>Multiple nanopubs</div>
+        <div class="legend-item"><span class="legend-icon" style="background: #48bb78; opacity: 0.3; border: 2px solid #48bb78;"></span>Polygon area</div>
+    </div>
+
+    <script>
+        const map = L.map('map', { center: [45, 10], zoom: 4 });
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap',
+            maxZoom: 18
+        }).addTo(map);
+
+        let currentMarkers = [];
+
+        function parseCustomCSV(csvText) {
+            const lines = csvText.trim().split('\n');
+            const headerParts = lines[0].split(' , ');
+            const headers = headerParts.map(h => h.replace(/"/g, '').replace(/,/g, '').trim());
+            
+            const data = [];
+            for (let i = 1; i < lines.length; i++) {
+                const line = lines[i].trim();
+                if (!line) continue;
+                
+                const parts = line.split(' , ');
+                const values = parts.map(p => p.replace(/^"/, '').replace(/"$/, '').replace(/,$/, '').trim());
+                
+                const row = {};
+                headers.forEach((header, idx) => {
+                    row[header] = values[idx] || '';
+                });
+                
+                data.push(row);
+            }
+            
+            return data;
+        }
+
+        function parseCSVData(csvText) {
+            const rows = parseCustomCSV(csvText);
+            return rows.map(row => ({
+                nanopub: row.nanopub || row.np || '',
+                paper: row.paper || '',
+                location: row.location || '',
+                locationName: row.location_label || row.locationName || '',
+                wkt: row.wkt || '',
+                bbox: row.bbox || '',
+                quotation: row.quotation || '',
+                quotation_end: row.quotation_end || '',
+                comment: row.comment || '',
+                creator: row.creator || ''
+            }));
+        }
+
+        function parseWKT(wkt) {
+            if (!wkt || !wkt.trim()) return null;
+            const pointMatch = wkt.match(/POINT\(([0-9.-]+)\s+([0-9.-]+)\)/);
+            if (pointMatch) {
+                return { type: 'Point', coordinates: [parseFloat(pointMatch[2]), parseFloat(pointMatch[1])] };
+            }
+            const polygonMatch = wkt.match(/POLYGON\(\(([^)]+)\)\)/);
+            if (polygonMatch) {
+                const coords = polygonMatch[1].split(/,\s*/).map(c => {
+                    const [lon, lat] = c.trim().split(/\s+/).map(parseFloat);
+                    return [lat, lon];
+                });
+                return { type: 'Polygon', coordinates: coords };
+            }
+            const linestringMatch = wkt.match(/LINESTRING\(([^)]+)\)/);
+            if (linestringMatch) {
+                const coords = linestringMatch[1].split(/,\s*/).map(c => {
+                    const [lon, lat] = c.trim().split(/\s+/).map(parseFloat);
+                    return [lat, lon];
+                });
+                return { type: 'LineString', coordinates: coords };
+            }
+            return null;
+        }
+
+        function groupByLocation(nanopubs) {
+            const groups = {};
+            nanopubs.forEach(np => {
+                const key = (np.locationName || 'Unknown') + '|' + (np.wkt || 'no-geo');
+                if (!groups[key]) {
+                    groups[key] = {
+                        locationName: np.locationName || 'Unknown Location',
+                        nanopubs: [],
+                        wkt: np.wkt
+                    };
+                }
+                groups[key].nanopubs.push(np);
+            });
+            return groups;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function createSingleNanopubContent(np, locationName) {
+            let content = `<div class="nanopub-popup"><div class="nanopub-header">${escapeHtml(locationName)}</div>`;
+            
+            if (np.quotation && np.quotation.trim()) {
+                content += `<div class="nanopub-quotation">${escapeHtml(np.quotation)}`;
+                if (np.quotation_end && np.quotation_end.trim()) {
+                    content += ` [...] ${escapeHtml(np.quotation_end)}`;
+                }
+                content += `</div>`;
+            }
+            
+            if (np.comment && np.comment.trim()) {
+                content += `<div class="nanopub-comment"><strong>Context:</strong> ${escapeHtml(np.comment)}</div>`;
+            }
+            
+            if (np.creator && np.creator.trim()) {
+                content += `<div class="creator-info"><strong>Created by:</strong> <a href="${escapeHtml(np.creator)}" target="_blank">👤 ${np.creator.includes('orcid.org') ? 'ORCID Profile' : 'View Profile'}</a></div>`;
+            }
+            
+            content += `<div class="nanopub-links">
+                <a href="${escapeHtml(np.nanopub)}" target="_blank">📄 Nanopub</a>
+                <a href="${escapeHtml(np.paper)}" target="_blank">📖 Paper</a>
+            </div></div>`;
+            return content;
+        }
+
+        function createMultiNanopubContent(nanopubs, locationName) {
+            return `<div class="nanopub-popup">
+                <h3 style="margin: 0 0 12px 0; color: #2c5282;">${escapeHtml(locationName)}</h3>
+                <div id="nanopub-container"></div>
+                <div class="navigation-buttons">
+                    <button class="nav-button" id="prev-btn">← Previous</button>
+                    <button class="nav-button" id="next-btn">Next →</button>
+                </div>
+                <div class="counter" id="counter"></div>
+            </div>`;
+        }
+
+        function setupNavigation(marker, nanopubs, locationName) {
+            let currentIndex = 0;
+            function updateDisplay() {
+                const np = nanopubs[currentIndex];
+                const container = document.getElementById('nanopub-container');
+                const counter = document.getElementById('counter');
+                const prevBtn = document.getElementById('prev-btn');
+                const nextBtn = document.getElementById('next-btn');
+                
+                if (container) {
+                    let content = '<div style="border-bottom: 1px solid #e2e8f0; padding: 12px 0;">';
+                    
+                    if (np.quotation && np.quotation.trim()) {
+                        content += `<div class="nanopub-quotation">${escapeHtml(np.quotation)}`;
+                        if (np.quotation_end && np.quotation_end.trim()) {
+                            content += ` [...] ${escapeHtml(np.quotation_end)}`;
+                        }
+                        content += `</div>`;
+                    }
+                    
+                    if (np.comment && np.comment.trim()) {
+                        content += `<div class="nanopub-comment"><strong>Context:</strong> ${escapeHtml(np.comment)}</div>`;
+                    }
+                    
+                    if (np.creator && np.creator.trim()) {
+                        content += `<div class="creator-info"><strong>Created by:</strong> <a href="${escapeHtml(np.creator)}" target="_blank">👤 ${np.creator.includes('orcid.org') ? 'ORCID Profile' : 'View Profile'}</a></div>`;
+                    }
+                    
+                    content += `<div class="nanopub-links">
+                        <a href="${escapeHtml(np.nanopub)}" target="_blank">📄 Nanopub</a>
+                        <a href="${escapeHtml(np.paper)}" target="_blank">📖 Paper</a>
+                    </div></div>`;
+                    container.innerHTML = content;
+                }
+                
+                if (counter) counter.textContent = `Showing ${currentIndex + 1} of ${nanopubs.length} nanopublications`;
+                if (prevBtn) {
+                    prevBtn.disabled = currentIndex === 0;
+                    prevBtn.onclick = () => { if (currentIndex > 0) { currentIndex--; updateDisplay(); } };
+                }
+                if (nextBtn) {
+                    nextBtn.disabled = currentIndex === nanopubs.length - 1;
+                    nextBtn.onclick = () => { if (currentIndex < nanopubs.length - 1) { currentIndex++; updateDisplay(); } };
+                }
+            }
+            marker.on('popupopen', updateDisplay);
+        }
+
+        function visualizeData(nanopubs) {
+            currentMarkers.forEach(m => map.removeLayer(m));
+            currentMarkers = [];
+            
+            const grouped = groupByLocation(nanopubs);
+            let totalLocations = 0;
+            let markers = [];
+            
+            Object.values(grouped).forEach(group => {
+                const { locationName, nanopubs, wkt } = group;
+                const geometry = parseWKT(wkt);
+                
+                if (!geometry) return;
+                
+                totalLocations++;
+                const markerColor = nanopubs.length > 1 ? '#e53e3e' : '#3182ce';
+                
+                if (geometry.type === 'Point') {
+                    const marker = L.circleMarker(geometry.coordinates, {
+                        radius: 8, fillColor: markerColor, color: '#fff', weight: 2, opacity: 1, fillOpacity: 0.85
+                    }).addTo(map);
+                    
+                    if (nanopubs.length === 1) {
+                        marker.bindPopup(createSingleNanopubContent(nanopubs[0], locationName), { maxWidth: 500 });
+                    } else {
+                        marker.bindPopup(createMultiNanopubContent(nanopubs, locationName), { maxWidth: 500 });
+                        setupNavigation(marker, nanopubs, locationName);
+                    }
+                    currentMarkers.push(marker);
+                    markers.push(geometry.coordinates);
+                    
+                } else if (geometry.type === 'Polygon') {
+                    const polygon = L.polygon(geometry.coordinates, {
+                        color: markerColor === '#e53e3e' ? '#e53e3e' : '#48bb78',
+                        weight: 2,
+                        fillOpacity: 0.2
+                    }).addTo(map);
+                    
+                    if (nanopubs.length === 1) {
+                        polygon.bindPopup(createSingleNanopubContent(nanopubs[0], locationName), { maxWidth: 500 });
+                    } else {
+                        polygon.bindPopup(createMultiNanopubContent(nanopubs, locationName), { maxWidth: 500 });
+                        setupNavigation(polygon, nanopubs, locationName);
+                    }
+                    currentMarkers.push(polygon);
+                    markers.push(L.polygon(geometry.coordinates).getBounds().getCenter());
+                    
+                } else if (geometry.type === 'LineString') {
+                    const polyline = L.polyline(geometry.coordinates, {
+                        color: markerColor === '#e53e3e' ? '#e53e3e' : '#ed8936',
+                        weight: 3,
+                        opacity: 0.8
+                    }).addTo(map);
+                    
+                    if (nanopubs.length === 1) {
+                        polyline.bindPopup(createSingleNanopubContent(nanopubs[0], locationName), { maxWidth: 500 });
+                    } else {
+                        polyline.bindPopup(createMultiNanopubContent(nanopubs, locationName), { maxWidth: 500 });
+                        setupNavigation(polyline, nanopubs, locationName);
+                    }
+                    currentMarkers.push(polyline);
+                    markers.push(L.polyline(geometry.coordinates).getBounds().getCenter());
+                }
+            });
+            
+            document.getElementById('location-count').textContent = totalLocations;
+            document.getElementById('nanopub-count').textContent = nanopubs.length;
+            if (markers.length > 0) {
+                map.fitBounds(L.latLngBounds(markers), { padding: [50, 50] });
+            }
+            
+            document.getElementById('status-message').innerHTML = `<div class="success-message">✓ Loaded ${nanopubs.length} nanopubs from ${totalLocations} locations</div>`;
+        }
+
+        document.getElementById('csv-file-input').addEventListener('change', async (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            try {
+                const text = await file.text();
+                const nanopubs = parseCSVData(text);
+                visualizeData(nanopubs);
+            } catch (error) {
+                console.error('Error:', error);
+            }
+        });
+    </script>
+</body>
+</html>
